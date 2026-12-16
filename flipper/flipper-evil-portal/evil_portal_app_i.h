@@ -14,7 +14,6 @@
 #define NUM_MENU_ITEMS (4)
 
 #define EVIL_PORTAL_TEXT_BOX_STORE_SIZE (4096)
-#define UART_CH (FuriHalUartIdUSART1)
 
 #define SET_HTML_CMD "sethtml"
 #define SET_AP_CMD "setap"

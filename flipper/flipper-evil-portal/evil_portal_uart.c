@@ -2,13 +2,21 @@
 #include "evil_portal_uart.h"
 #include "helpers/evil_portal_storage.h"
 
+#include <furi_hal_serial.h>
+#include <furi_hal_serial_control.h>
+
 struct Evil_PortalUart {
   Evil_PortalApp *app;
   FuriThread *rx_thread;
   FuriStreamBuffer *rx_stream;
+  FuriHalSerialHandle *serial_handle;
   uint8_t rx_buf[RX_BUF_SIZE + 1];
   void (*handle_rx_data_cb)(uint8_t *buf, size_t len, void *context);
 };
+
+// evil_portal_uart_tx() takes no uart argument, so keep a file-scope handle
+// set at init and cleared at free.
+static FuriHalSerialHandle *evil_portal_serial = NULL;
 
 typedef enum {
   WorkerEvtStop = (1 << 0),
@@ -24,10 +32,12 @@ void evil_portal_uart_set_handle_rx_data_cb(
 
 #define WORKER_ALL_RX_EVENTS (WorkerEvtStop | WorkerEvtRxDone)
 
-void evil_portal_uart_on_irq_cb(UartIrqEvent ev, uint8_t data, void *context) {
+void evil_portal_uart_on_irq_cb(FuriHalSerialHandle *handle,
+                                FuriHalSerialRxEvent ev, void *context) {
   Evil_PortalUart *uart = (Evil_PortalUart *)context;
 
-  if (ev == UartIrqEventRXNE) {
+  if (ev == FuriHalSerialRxEventData) {
+    uint8_t data = furi_hal_serial_async_rx(handle);
     furi_stream_buffer_send(uart->rx_stream, &data, 1, 0);
     furi_thread_flags_set(furi_thread_get_id(uart->rx_thread), WorkerEvtRxDone);
   }
@@ -107,7 +117,9 @@ static int32_t uart_worker(void *context) {
 }
 
 void evil_portal_uart_tx(uint8_t *data, size_t len) {
-  furi_hal_uart_tx(UART_CH, data, len);
+  if (evil_portal_serial) {
+    furi_hal_serial_tx(evil_portal_serial, data, len);
+  }
 }
 
 Evil_PortalUart *evil_portal_uart_init(Evil_PortalApp *app) {
@@ -123,12 +135,16 @@ Evil_PortalUart *evil_portal_uart_init(Evil_PortalApp *app) {
 
   furi_thread_start(uart->rx_thread);
 
-  furi_hal_console_disable();
   if (app->BAUDRATE == 0) {
     app->BAUDRATE = 115200;
   }
-  furi_hal_uart_set_br(UART_CH, app->BAUDRATE);
-  furi_hal_uart_set_irq_cb(UART_CH, evil_portal_uart_on_irq_cb, uart);
+
+  uart->serial_handle = furi_hal_serial_control_acquire(FuriHalSerialIdUsart);
+  furi_check(uart->serial_handle);
+  evil_portal_serial = uart->serial_handle;
+  furi_hal_serial_init(uart->serial_handle, app->BAUDRATE);
+  furi_hal_serial_async_rx_start(uart->serial_handle,
+                                 evil_portal_uart_on_irq_cb, uart, false);
 
   return uart;
 }
@@ -140,8 +156,10 @@ void evil_portal_uart_free(Evil_PortalUart *uart) {
   furi_thread_join(uart->rx_thread);
   furi_thread_free(uart->rx_thread);
 
-  furi_hal_uart_set_irq_cb(UART_CH, NULL, NULL);
-  furi_hal_console_enable();
+  furi_hal_serial_async_rx_stop(uart->serial_handle);
+  furi_hal_serial_deinit(uart->serial_handle);
+  furi_hal_serial_control_release(uart->serial_handle);
+  evil_portal_serial = NULL;
 
   free(uart);
 }
